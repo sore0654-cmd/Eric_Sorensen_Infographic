@@ -1,0 +1,5 @@
+"0","name <- readline(prompt = ""Enter scientific name: "")"
+"0","Amsonia tharpii"
+"0","year_requested <- readline(prompt = ""Enter record year: "")"
+"0","2025"
+"0","Compare_species_records(name,year_requested)"

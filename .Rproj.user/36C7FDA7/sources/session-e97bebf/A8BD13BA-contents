@@ -1,0 +1,143 @@
+---
+title: "Infographic"
+format: html
+editor: visual
+---
+
+# How closely do Inaturalist observations of insects match GBIF distributions?
+
+## In north America
+
+```{r}
+# Import Packages
+library(tidyverse)
+library(janitor)
+library(rgbif)
+library(rnaturalearth)
+library(ggplot2)
+library(esquisse)
+library(rinat)
+library(easystats)
+library(geosphere)
+library(glue)
+```
+
+```{r}
+# bounding the united states
+bounds <- c(25.5, -124.8, 49.4, -66.9)
+wkt_box <- gbif_bbox2wkt(bbox = c(-124.8, 25.5, -66.9,49.4))
+
+# This function obtains records for any species
+Compare_species_records <- function(species,year){
+  species_inat <- get_inat_obs(
+  query = species, 
+  bounds = bounds,
+  quality = "research",
+  year = year
+  )
+
+species_name_gbif <- name_backbone(species)$usageKey
+
+species_gbif.df <- occ_search(
+    taxonKey = species_name_gbif,
+    limit = nrow(species_inat),
+    geometry = wkt_box,
+    year = year
+)$data |>
+    as_tibble()
+
+species_gbif.df <- species_gbif.df %>%
+  mutate(dateIdentified = as.Date(dateIdentified, format = "%Y-%m-%d"))
+
+#finding sorensen-dice similarity
+inat_coords <- data.frame(lon = species_inat$longitude , lat = species_inat$latitude)
+gbif_coords <- data.frame(lon = species_gbif.df$decimalLongitude , lat = species_gbif.df$decimalLatitude)
+  
+inat_coords <- unique(inat_coords)
+gbif_coords <- unique(gbif_coords)
+
+
+# 1. Compute pairwise distance matrix (in meters)
+dist_mat <- distm(inat_coords[, c("lon", "lat")], gbif_coords[, c("lon", "lat")], fun = distHaversine)
+
+# 2. Count points in set1 that have at least one match in set2 within 5000 meters
+threshold_meters <- 5000
+matches_1_to_2 <- sum(apply(dist_mat, 1, min) <= threshold_meters)
+matches_2_to_1 <- sum(apply(dist_mat, 2, min) <= threshold_meters)
+
+# Use the minimum of directional matches to prevent one-to-many inflation
+intersection <- min(matches_1_to_2, matches_2_to_1)
+
+# 3. Calculate Sørensen-Dice Index using this formula
+sorensen_indx <- (2 * intersection) / (nrow(inat_coords) + nrow(gbif_coords))
+
+#4. Round to a reasonable number of decimal places
+sorensen_indx <- round(sorensen_indx, 4) 
+
+# Creating dots on a map
+ggplot() +
+  geom_polygon(data = map_data("world"),
+                   aes(x = long, y = lat, group = group),
+                   fill = "#E8EDEB",
+                   color = "#001427",
+                   size = 0.1) +
+ # Bounds the united states in a box, but there is still a little spillover
+  coord_fixed(xlim = range(c(-124.8, -66.9), na.rm = TRUE),
+              ylim = range(c(25.5,49.4), na.rm = TRUE)) +
+ # Creates US state borders
+   borders("state",
+          color = "#001427",
+          fill = "#DFD7CE")+
+  geom_point( # This plots inat observations in red
+    data = species_inat, 
+    aes(x = longitude,y = latitude,color = "#DB1A1A"),
+    size = 1.5, 
+    alpha = 1 
+    ) +
+      geom_point( # This plots GBIF records in blue
+    data = species_gbif.df, 
+    aes(x = decimalLongitude,y = decimalLatitude,color = "#1288E2"),
+    size = 1.5, 
+    alpha = 1 
+    )+
+   scale_color_hue(c = 150, l = 55, labels = c("iNaturalist", "GBIF"))+
+  labs(
+  title = species,
+  subtitle = glue("Sørensen-Dice similarity index:  {sorensen_indx}"),
+  x = "Longitude",
+  y = "Latitude",
+  color = NULL
+  )+
+ theme( 
+   
+   plot.title = element_text(
+   family = "mono",
+   hjust = 0.5,
+   size = 20,
+   face = "bold.italic"
+   
+   ),
+  plot.subtitle = element_text(hjust = 0.5),
+   
+  panel.background = element_rect(fill = "#D9EDFC"),
+    
+  plot.background = element_rect(fill = "#E8EDEB", color = "#001427",
+                                 linewidth = 1),
+  legend.text = element_text(size = 12, color = "#001427", face = "italic"),
+
+    legend.title = element_text(size = 14, color = "#001427", face = "bold")
+  ) 
+    
+    
+  
+}
+
+```
+#Asking for user input
+
+```{r}
+name <- readline(prompt = "Enter scientific name: ")
+year_requested <- readline(prompt = "Enter record year: ")
+Compare_species_records(name,year_requested)
+```
+
