@@ -1,0 +1,324 @@
+---
+title: "Infographic"
+format: html
+editor: visual
+---
+
+# How closely do iNaturalist observations of insects match GBIF distributions?
+
+## (In North America)
+
+
+iNAturalist is a citizen science program which allows users to submit photographs of organisms online for others to help identify. If at least two people identify a photo as a certain species, that observation is considered "research grade". This project only used observations that were research grade.
+
+GBIF is a governmentally funded biodiversity data network which houses records from official biological surveys and maps species distributions across the globe. 
+
+Both of these sources served as sources of species distribution data.
+
+My original intention with this project was to figure out how accurate iNaturalist was at determining species ranges in the US. But comparing to GBIF doesn't necessarily tell us that. If you trust GBIF, then you might call the areas where iNaturalist data differs innacurate. It's also possible citizen scientists observed a species in an area that doesn't have many formal published surveys.
+
+The hypothesis I have is that iNaturalist observations will not encompass the range estimated by GBIF. I think this because iNat observations will mostly come from densely inhabited areas of the US and iNat will not have adequate coverage of remote areas.
+
+
+
+```{r}
+# Import Packages
+library(tidyverse)
+library(janitor)
+library(rgbif)
+library(rnaturalearth)
+library(ggplot2)
+library(esquisse)
+library(rinat)
+library(easystats)
+library(geosphere)
+library(glue)
+```
+
+```{r}
+# This bounds the united states
+bounds <- c(25.5, -124.8, 49.4, -66.9)
+wkt_box <- gbif_bbox2wkt(bbox = c(-124.8, 25.5, -66.9,49.4))
+
+# This function obtains records for any species
+Compare_species_records <- function(species,year){
+  species_inat <- get_inat_obs(
+  query = species, 
+  bounds = bounds,
+  quality = "research",
+  year = year,
+  maxresults = 3500
+  )
+
+species_name_gbif <- name_backbone(species)$usageKey
+
+# This searches for occurrence data of the target species.
+species_gbif.df <- occ_search(
+    taxonKey = species_name_gbif,
+    limit = nrow(species_inat), # It searches for the same number of records as available iNaturalist records.
+    geometry = wkt_box,
+    year = year
+)$data |>
+    as_tibble()
+
+# making the date usable
+species_gbif.df <- species_gbif.df %>%
+  mutate(dateIdentified = as.Date(dateIdentified, format = "%Y-%m-%d"))
+
+#finding sorensen-dice similarity
+inat_coords <- data.frame(lon = species_inat$longitude , lat = species_inat$latitude)
+gbif_coords <- data.frame(lon = species_gbif.df$decimalLongitude , lat = species_gbif.df$decimalLatitude)
+  
+inat_coords <- unique(inat_coords)
+gbif_coords <- unique(gbif_coords)
+
+
+# 1. Compute pairwise distance matrix (in meters)
+dist_mat <- distm(inat_coords[, c("lon", "lat")], gbif_coords[, c("lon", "lat")], fun = distHaversine)
+
+# 2. Count iNat points that have at least one match in GBIF within 5000 meters
+threshold_meters <- 5000
+matches_1_to_2 <- sum(apply(dist_mat, 1, min) <= threshold_meters)
+matches_2_to_1 <- sum(apply(dist_mat, 2, min) <= threshold_meters)
+
+# Use the minimum of directional matches to prevent one-to-many inflation
+intersection <- min(matches_1_to_2, matches_2_to_1)
+
+# Calculate Sørensen-Dice Index using this formula
+sorensen_indx <- (2 * intersection) / (nrow(inat_coords) + nrow(gbif_coords))
+
+# Round to a reasonable number of decimal places
+sorensen_indx <- round(sorensen_indx, 4) 
+
+
+# Standardizing column names and adding a group label
+species_inat_stized <- species_inat %>%
+  select(lon = longitude, lat = latitude) %>%
+  mutate(source = "iNaturalist")
+
+species_gbif_stdized <- species_gbif.df %>%
+  select(lon = decimalLongitude, lat = decimalLatitude) %>%
+  mutate(source = "GBIF")
+
+combined_coords <- bind_rows(species_inat_stized,species_gbif_stdized)
+
+# Shuffle rows so one source isn't always plotted  on top of the other
+set.seed(21)
+combined_coords_shuffled <- combined_coords[sample(nrow(combined_coords)), ]
+
+# Creating dots on a map
+ggplot() +
+  geom_polygon(data = map_data("world"),
+                   aes(x = long, y = lat, group = group),
+                   fill = "#E8EDEB",
+                   color = "#001427",
+                   size = 0.1) +
+ # Bounds the united states in a box, but there is still a little spillover
+  coord_fixed(xlim = range(c(-124.8, -66.9), na.rm = TRUE),
+              ylim = range(c(25.5,49.4), na.rm = TRUE)) +
+ # Draws US state borders
+   borders("state",
+          color = "#001427",
+          fill = "#DFD7CE")+
+
+    geom_point(
+    data = combined_coords_shuffled, 
+    aes(x = lon,y = lat, color = source),
+    size = 1.5, 
+    alpha = .65, 
+    position = position_jitter(width = 0.25, height = 0.25, seed = 18)
+    )+
+   scale_color_manual(
+     values = c("#0074E0","#DB1A1A")
+     
+   )+
+  labs(
+  title = species,
+  subtitle = glue("Sørensen-Dice similarity index:  {sorensen_indx}"),
+  x = "Longitude",
+  y = "Latitude",
+  color = NULL
+  )+
+ theme( 
+   
+   plot.title = element_text(
+   family = "mono",
+   hjust = 0.5,
+   size = 20,
+   face = "bold.italic"
+   
+   ),
+  plot.subtitle = element_text(hjust = 0.5),
+   
+  panel.background = element_rect(fill = "#D9EDFC"),
+    
+  plot.background = element_rect(fill = "#E8EDEB", color = "#001427",
+                                 linewidth = 1),
+  legend.text = element_text(size = 12, color = "#001427", face = "italic"),
+
+    legend.title = element_text(size = 14, color = "#001427", face = "bold")
+  ) 
+
+}
+
+```
+
+# Asking for user input
+
+```{r}
+name <- readline(prompt = "Enter scientific name: ")
+year_requested <- readline(prompt = "Enter record year: ")
+Compare_species_records(name,year_requested)
+```
+
+## All graphs were generated using this function. Here the graphs can be regenerated:
+
+```{r}
+Compare_species_records("Aedes aegypti", 2025)
+Compare_species_records("Amsonia tharpii", 2025)
+Compare_species_records("Apis mellifera", 2025)
+Compare_species_records("Astragalus lentiginosus", 2025)
+Compare_species_records("Danaus plexippus", 2025)
+Compare_species_records("Lapsana communis", 2025)
+Compare_species_records("Sphagnum fimbriatum", 2025)
+```
+
+# Finding the Sorensen-Dice index for more species
+
+Can we do more? I created a table to compare the Sorensen-Dice scores for the top 30 most observed species on iNaturalist
+
+```{r}
+
+# Future home of our wonderful table comparing Sorensen_dice to number of observaitons
+similarity_report <-tibble(
+  species = as.character(),
+    Sorensen_Dice_Score = as.double(),
+    Number_of_iNat_observations = as.double(),
+    year = as.double()
+)
+
+# This function will create a tibble of the Sorensen-dice scores for as many species as we want.
+sorensen_dice_table <- function(species, year) {
+  species_inat <- get_inat_obs(
+    query = species, 
+    bounds = bounds,
+    quality = "research",
+    year = year,
+    maxresults = 10000
+  )
+
+  species_name_gbif <- name_backbone(species)$usageKey
+
+  species_gbif.df <- occ_search(
+    taxonKey = species_name_gbif,
+    limit = nrow(species_inat),
+    geometry = wkt_box,
+    year = year
+  )$data |>
+    as_tibble() |>
+    mutate(dateIdentified = as.Date(dateIdentified, format = "%Y-%m-%d"))
+
+  inat_coords <- unique(data.frame(lon = species_inat$longitude, lat = species_inat$latitude))
+  gbif_coords <- unique(data.frame(lon = species_gbif.df$decimalLongitude, lat = species_gbif.df$decimalLatitude))
+
+  dist_mat <- distm(inat_coords[, c("lon", "lat")], gbif_coords[, c("lon", "lat")], fun = distHaversine)
+
+  # I used 5 km because it was where some of the Sorensen-Dice scores started to be above zero.
+  threshold_meters <- 5000
+  matches_1_to_2 <- sum(apply(dist_mat, 1, min) <= threshold_meters)
+  matches_2_to_1 <- sum(apply(dist_mat, 2, min) <= threshold_meters)
+
+  intersection <- min(matches_1_to_2, matches_2_to_1)
+  sorensen_indx <- round((2 * intersection) / (nrow(inat_coords) + nrow(gbif_coords)), 4)
+
+  # Returns the row as a tibble
+  tibble(
+    species = species,
+    Sorensen_Dice_Score = sorensen_indx,
+    Number_of_iNat_observations = nrow(species_inat),
+    year = year
+  )
+}
+
+# A list of species to put in the 
+species_to_test <- c(
+  "Danaus plexippus",
+  "Apis mellifera"
+  # "Sphagnum fimbriatum",
+  # "Panorpa subfurcata",
+  # "Aedes aegypti",
+  # "Harmonia axyridis",
+  # "Rhinella marina",
+  # "Odocoileus virginianus",
+  # "Sylvilagus floridanus",
+  # "Anas platyrhynchos",
+  # "Taraxacum officinale",
+  # "Didelphis virginiana",
+  # "Arilus cristatus",
+  # "Acanthocephala declivis",
+  # "Numenius hudsonicus",
+  # "Otospermophilus variegatus",
+  # "Tramea lacerata"
+#   "Vicia cracca",
+# "Yucca glauca",
+# "Lapsana communis"
+#   "Agapostemon virescens",
+#   "Richardia grandiflora",
+#   "Plebejus samuelis",
+# "Baccharis neglecta",
+# "Pachysandra terminalis"
+# Sciara humeralis
+)
+
+# This will add the score from our list of species to test to our table, even if there are other species in it already. 
+new_rows <- lapply(species_to_test, sorensen_dice_table, year = 2025) 
+
+
+
+# this will add all the new rows we created to the table
+similarity_report <- bind_rows(similarity_report, new_rows)
+```
+
+This program is painfully slow. The time it takes to run increases geometrically as you increase the number of records, because each new record checks all the other records. One of the main reasons why I couldn't generate a particularly robust table of different Sorensen-Dice scores like I wanted to was the time to compute them. 
+
+# Plotting Sorensen-Dice with number of observations
+
+```{r}
+
+# This table will generate a scatterplot of the few random species we analyzed
+
+ggplot()+
+    geom_point( # This plots inat observations in red
+    data = similarity_report, 
+    aes(x = Number_of_iNat_observations,y = Sorensen_Dice_Score,color = "#DB1A1A"),
+    size = 1.5, 
+    alpha = 1
+    ) +
+  labs(
+  title = "Sorensen-Dice indicies",
+  x = "Number of iNat observations",
+  y = "Sorensen-Dice index",
+  color = NULL
+  )+
+ theme( 
+   
+   plot.title = element_text(
+   family = "mono",
+   hjust = 0.5,
+   size = 20,
+   face = "bold.italic"
+   
+   ),
+  plot.subtitle = element_text(hjust = 0.5),
+   
+  panel.background = element_rect(fill = "#D9EDFC"),
+    
+  plot.background = element_rect(fill = "#E8EDEB", color = "#001427",
+                                 linewidth = 1),
+  legend.text = element_text(size = 12, color = "#001427", face = "italic"),
+
+    legend.title = element_text(size = 14, color = "#001427", face = "bold")
+  ) 
+```
+My final figure is a visual data exploration comparing different species distributions across the United States. There is also a chart detailing a supposed negative correlation between popularity on iNaturalist and Sorensen-Dice score. It is most likely a bug, due to the limit on how many records I could import at once from iNaturalist. 
+The problem with my entire project from the start is it was way too broad of a topic to explore. I would need thousands of terrabytes of data and a supercomputer to really have a good idea whether my hypothesis is correct, because I'd need to do this program to millions of organisms, not a few randomly picked examples. 
